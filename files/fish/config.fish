@@ -28,14 +28,16 @@ set -U pure_threshold_command_duration 1
 function diskid
     lsblk -JO | \
     jq -r --slurpfile zstatus (zpool status -j --json-flat-vdevs | psub) '
-        (["NAME","SERIAL","MODEL","WWN","BAY","ZFS"] | @tsv),
+        (["NAME","SERIAL","MODEL","WWN","BAY","IN USE"] | @tsv),
         (.blockdevices[]
          | (if .hctl then (.hctl | split(":")[0] | tonumber | . + 1) else "-" end) as $bay
          | ([$zstatus[0].pools[]?.vdevs] | add) as $zfsdevices
          | ([."id-link"] + [.children[]?."id-link"]
             | map($zfsdevices[.]? | .state | select(. != null))
-            | join(" ")) as $zfs
-         | [.name, .serial, .model, .wwn, $bay, $zfs]
+            | join(" ")
+            | if . == "" then null else "ZFS (\(.))" end) as $zfs
+         | ([$zfs] | map(select(. != null)) | join(", ")) as $in_use
+         | [.name, .serial, .model, .wwn, $bay, $in_use]
          | @tsv)' | \
     column -t -s \t
 end
