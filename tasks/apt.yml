@@ -100,3 +100,8 @@
 - name: Perform safe upgrade
   apt:
     upgrade: safe
+
+- name: Configure ncdu
+  template:
+    src: ncdu.conf
+    dest: /etc/ncdu.conf
