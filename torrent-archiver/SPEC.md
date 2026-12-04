@@ -8,11 +8,11 @@ qBittorrent on the NAS downloads into a fast **SSD pool**. When that pool gets
 full, its least recently active *finished* torrents move to a large **HDD
 pool**, so the torrents that still seed stay on the SSD and the HDDs can sleep.
 When the HDD pool gets full, its least recently active finished torrents are
-deleted, but never ones younger than `min_days`. The tool runs every time a
-torrent is added. It plans, acts, and writes a log. It sends a Telegram message
-only when something can't be fixed or an action fails. A manual
-`--unarchive` brings the HDD torrents that keep waking the array back to the
-SSD.
+deleted, but never ones younger than `min_days` or tagged `keep`. The tool runs
+every time a torrent is added. It plans, acts, and writes a log. It sends a
+Telegram message only when something can't be fixed or an action fails. A
+manual `--unarchive` brings the HDD torrents that keep waking the array back to
+the SSD.
 
 Simplicity is a hard requirement: one Python file, standard library only, code
 you can read top to bottom.
@@ -133,7 +133,7 @@ The tool calls 3 endpoints:
 
 | call | purpose |
 |---|---|
-| `GET /api/v2/torrents/info` (optionally `?hashes=…`) | read state: `hash`, `name`, `size`, `completed`, `amount_left`, `added_on`, `last_activity`, `save_path`, `state`. Also used for polling |
+| `GET /api/v2/torrents/info` (optionally `?hashes=…`) | read state: `hash`, `name`, `size`, `completed`, `amount_left`, `added_on`, `last_activity`, `save_path`, `state`, `tags`. Also used for polling |
 | `POST /api/v2/torrents/delete` with `hashes=…&deleteFiles=true` | delete from the HDD pool |
 | `POST /api/v2/torrents/setLocation` with `hashes=…&location=…` | move from the SSD pool to the HDD pool, and back for `--unarchive` |
 
@@ -185,6 +185,7 @@ Per torrent, from the API:
 | `last_activity` | unix time of the last payload chunk uploaded or downloaded; `added_on` if it never transferred anything. Survives qBittorrent restarts. **Coldest first** means the smallest `last_activity`, ties broken by `added_on`, then hash, so the order is deterministic. Both pools use this order |
 | `added_on` | unix time. Used only for the age in the `min_days` guard |
 | `complete` | `amount_left == 0` and `state` is a seeding state: `uploading`, `stalledUP`, `stoppedUP`, `queuedUP` or `forcedUP`. Only complete torrents are ever moved or deleted |
+| `keep` | `tags` (one string, joined with `, `) includes the tag `keep`, matched exactly. A kept torrent moves between the pools like any other, but is never deleted. Tag it in the WebUI |
 
 **Why `last_activity` and not upload volume:** an idle HDD wakes up for a
 2 MiB request just as it does for a 2 GiB one, so what matters is *whether* a
@@ -292,15 +293,15 @@ def pick_moves(ssd, excess, budget):
     return moves
 
 def make_room(hdd, need, now, min_age):
-    """Delete coldest complete HDD torrents past min_age until `need` bytes fit.
+    """Delete coldest complete HDD torrents past min_age and not tagged keep until `need` bytes fit.
     Returns (deletes, skipped, room); `skipped` are old torrents that aren't finished."""
     room = limit(hdd) - demand(hdd)            # negative when the HDD is already over
     deletes, skipped = [], []
     for t in coldest_first(hdd.torrents):
         if room >= need:
             break
-        if now - t.added_on < min_age:
-            continue                           # too young to delete, however cold
+        if t.keep or now - t.added_on < min_age:
+            continue                           # kept, or too young to delete however cold
         if t.complete:
             deletes.append(t)
             room += t.size
@@ -329,8 +330,9 @@ In words:
 2. **HDD.** `room = limit − demand`. Walk the HDD torrents coldest first and
    mark **complete** ones for deletion until `room ≥` the size of the wanted
    moves. Unfinished ones are skipped and reported, never deleted. Torrents
-   younger than `min_days` are passed over silently: a torrent that went quiet
-   soon after it was added can reach the HDD young.
+   tagged `keep` and torrents younger than `min_days` are passed over silently:
+   a torrent that went quiet soon after it was added can reach the HDD young.
+   The SSD side ignores `keep`: a kept torrent moves down like any other.
 3. **Restrict.** If the HDD couldn't reach that room, repeat step 1 with
    `budget = room`, then repeat step 2 for the smaller move so the tool deletes
    no more than needed. The second pass only deletes a prefix of what the first
@@ -351,9 +353,10 @@ fits, rather than dropping from the warm end until the total fits. Take wanted m
 ### 6.3 Execute (deletes first, then moves)
 
 1. **Delete.** Send one `delete` call with all the hashes and
-   `deleteFiles=true`. Before sending, check again that every torrent is in the
-   HDD pool, complete, and at least `min_days` old. This is the only
-   irreversible action, so it gets its own guard.
+   `deleteFiles=true`. Before sending, re-read the torrents and check again that
+   every one is in the HDD pool, complete, at least `min_days` old, and not
+   tagged `keep`. This is the only irreversible action, so it gets its own
+   guard, which also catches a tag added while the run was planning.
 2. **Move.** For each torrent, call `setLocation` with
    `hdd.dir / relpath(save_path, ssd.dir)`. This keeps category subfolders, so
    `/downloads/radarr` becomes `/hdd/download/radarr`. qBittorrent queues the
@@ -408,8 +411,9 @@ the promoted torrents straight back down.
    SSD → HDD moves.
 3. Snapshot again. Promote first-fit, in score order, within the SSD room that
    now exists (`limit − demand`), skipping any torrent that's gone or no longer
-   in the HDD pool. Each promotion is a `setLocation` to
-   `ssd.dir / relpath(save_path, hdd.dir)`; wait for them as in §6.3.
+   in the HDD pool. Kept torrents are promoted like any other. Each promotion
+   is a `setLocation` to `ssd.dir / relpath(save_path, hdd.dir)`; wait for them
+   as in §6.3.
 
 As in a normal run, room is made before data lands. If the HDD couldn't take
 every eviction, step 3 finds less room and promotes less. The HDD side is
@@ -454,7 +458,7 @@ Failures are still reported.
 
 ```
 [torrent archiver] SSD still over by 20.4 GiB
-HDD could only take 10.0 of 55.5 GiB, nothing else on it is older than 30 days.
+HDD could only take 10.0 of 55.5 GiB, nothing else on it is finished, older than 30 days and not tagged keep.
 Moved 1 torrent (10.0 GiB). Kept on SSD: Old.Movie.1080p (25.1 GiB), Other.Show.S02 (30.4 GiB)
 ```
 
@@ -473,13 +477,15 @@ Telegram send is logged and never fatal.
 |---|---|---|
 | HDD can't free enough because of `min_days` | moves only what fits (first-fit) | ✓ |
 | SSD over with nothing complete to move (the new torrent alone is too big, or the old ones are still downloading) | moves nothing | ✓ |
-| HDD over on its own, with nothing old enough to delete | deletes nothing | ✓ |
+| HDD over on its own, with nothing deletable (finished, old enough, not tagged `keep`) | deletes nothing | ✓ |
 | Many torrents added at once | runs are serialized by the lock; the later ones are mostly no-ops | – |
 | Magnet without metadata | waits up to 10 min for the triggering torrent; other torrents without metadata count as 0 until a later run | log |
 | Manual move in progress | waits up to 12 h before planning | log |
 | A move fails or times out | stops waiting for it and finishes the run | ✓ |
 | `/Master/Random` not mounted | the sanity check (same filesystem) aborts the run | ✓ |
 | An old HDD torrent is unfinished | skipped, never deleted; the planner moves on to the next one | ✓ |
+| An HDD torrent is tagged `keep` | passed over, never deleted; the planner moves on to the next one | – |
+| A torrent gets tagged `keep` after planning | the delete guard re-reads it and refuses | ✓ |
 | qBittorrent unreachable, API error, or a bug | aborts, traceback goes to the log | ✓ |
 | Telegram unreachable | logged | – |
 | Other data fills a disk | `free` shrinks, so `limit` shrinks, so the next run evicts | only if it can't fix it |
@@ -541,10 +547,12 @@ are in `last_activity` order.
 | 8 | As #4, but X is incomplete, and the next coldest is Z 15 | skip X, delete Y and Z (room 59 ≥ 55), move A and B, **report** X |
 | 9 | An HDD torrent is exactly 30 d old / 29.9 d old | deletable / not deletable |
 | 10 | SSD fine, HDD over by 50, every HDD torrent < 30 d old | nothing deleted, **report** |
-| 11 | **Active beats old.** SSD over by 20. A 25 (added 300 d ago, active 1 h ago), B 30 (added 20 d ago, idle for 40 d) | move B, keep A, silent |
+| 11 | **Active beats old.** SSD over by 20. A 25 (added 300 d ago, active 1 h ago), B 30 (added 20 d ago, idle for 40 d) | move B, leave A, silent |
 | 12 | **Cold but young.** HDD over by 20. Coldest: X 30 (added 25 d ago), then Y 25 | pass over X, delete Y, silent |
 | 13 | **Unarchive ranking.** `--unarchive 1`, SSD room 50. HDD: P 0.1 (active 2 h ago), Q 0.5 (1 h ago), R 900 (10 min ago), S 0.01 (8 d ago) | scores P 0.2, Q 0.5, R 900 (1 h floor); S isn't a candidate. Promote P and Q; R doesn't fit |
 | 14 | **Unarchive cap.** `--unarchive 100`, SSD room 0, complete SSD torrents idle > 7 d total 30. Candidates in score order: 20, 15 | budget 30: promote the 20 only. The placeholder's plan evicts only torrents idle > 7 d |
+| 15 | **Keep.** As #8, but X is complete and tagged `keep`, and so is A on the SSD | move A and B, pass over X, delete Y and Z, silent |
+| 16 | SSD fine, HDD over by 50, every HDD torrent tagged `keep` | nothing deleted, **report** |
 
 ## 11. Setup checklist
 
@@ -570,7 +578,8 @@ are in `last_activity` order.
   alert would then repeat on every run.
 - **Automatic promotion.** Normal runs only ever move torrents down;
   `--unarchive` is manual on purpose (§6.4).
-- More than two pools, and a `keep` tag that pins torrents.
+- More than two pools, and a tag that pins a torrent to a pool. `keep` only
+  protects from deletion.
 
 ## 13. Decisions
 
@@ -580,6 +589,9 @@ are in `last_activity` order.
 - Promotion back to the SSD is manual only: `--unarchive GIB`, candidates
   active within 7 days, ranked by idle time × size (§6.4).
 - Unfinished HDD torrents are reported, never deleted.
+- Torrents tagged `keep` move between the pools as usual (down when cold,
+  up via `--unarchive`) but are never deleted. That's silent, unless it leaves
+  the HDD over its limit.
 - The 100 GiB SSD buffer is enough.
 - Manual runs go through a host wrapper around `docker exec`.
   `--fake-add` takes one size and always implies `--dry-run`.

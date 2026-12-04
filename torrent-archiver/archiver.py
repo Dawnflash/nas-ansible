@@ -3,9 +3,10 @@
 
 When the SSD pool is over its limit, its least recently active finished torrents move to the HDD
 pool. When the HDD pool is over, its least recently active finished torrents older than min_days
-are deleted. qBittorrent runs this on every torrent add, inside its container, so every path here
-is the one qBittorrent reports. --unarchive brings the HDD torrents that keep waking the array back
-to the SSD. Telegram only hears about what can't be fixed or fails. See SPEC.md.
+are deleted, except those tagged keep: they move like any other, but are never deleted.
+qBittorrent runs this on every torrent add, inside its container, so every path here is the one
+qBittorrent reports. --unarchive brings the HDD torrents that keep waking the array back to the
+SSD. Telegram only hears about what can't be fixed or fails. See SPEC.md.
 """
 
 import argparse
@@ -36,6 +37,7 @@ MOVE_TIMEOUT = 12 * HOUR    # how long to wait for moves, ours or manual ones
 HOT_DAYS = 7                # --unarchive only considers HDD torrents active this recently
 SEEDING = {"uploading", "stalledUP", "stoppedUP", "queuedUP", "forcedUP"}
 NO_METADATA = {"metaDL", "forcedMetaDL"}
+KEEP = "keep"               # the tag that protects a torrent from deletion; it still moves
 NUMBER = (int, float)
 
 log = logging.getLogger("archiver")
@@ -108,6 +110,7 @@ class Torrent:
     save_path: str
     state: str
     complete: bool      # nothing left to download and seeding: the only kind ever moved or deleted
+    keep: bool = False  # tagged KEEP: moves between pools like any other, never deleted
 
 
 @dataclass
@@ -121,10 +124,12 @@ class Pool:
 
 
 def torrent(info):
-    """A Torrent from one torrents/info entry. last_activity is added_on if it never transferred."""
+    """A Torrent from one torrents/info entry. last_activity is added_on if it never transferred.
+    `tags` is one string, joined with ", "."""
     return Torrent(info["hash"], info["name"], max(info["size"], 0), max(info["completed"], 0),
                    info["added_on"], info["last_activity"] or info["added_on"], info["save_path"],
-                   info["state"], info["amount_left"] == 0 and info["state"] in SEEDING)
+                   info["state"], info["amount_left"] == 0 and info["state"] in SEEDING,
+                   KEEP in (tag.strip() for tag in info["tags"].split(",")))
 
 
 def placeholder(name, size, ssd, now):
@@ -200,15 +205,15 @@ def pick_moves(ssd, excess, budget):
 
 
 def make_room(hdd, need, now, min_age):
-    """Delete coldest complete HDD torrents past min_age until `need` bytes fit.
+    """Delete coldest complete HDD torrents past min_age and not tagged keep until `need` bytes fit.
     Returns (deletes, skipped, room); `skipped` are old torrents that aren't finished."""
     room = limit(hdd) - demand(hdd)  # negative when the HDD is already over
     deletes, skipped = [], []
     for t in coldest_first(hdd.torrents):
         if room >= need:
             break
-        if now - t.added_on < min_age:
-            continue  # too young to delete, however cold: it can reach the HDD young
+        if t.keep or now - t.added_on < min_age:
+            continue  # kept, or too young to delete however cold: it can reach the HDD young
         if t.complete:
             deletes.append(t)
             room += t.size
@@ -263,7 +268,8 @@ def pick_promotions(ranked, budget):
 
 def problems(p, ssd, hdd, min_days):
     """The Telegram lines for what the plan can't fix. Empty means the run stays silent."""
-    lines, nothing_old = [], f"nothing else on it is finished and older than {min_days:g} days"
+    lines = []
+    nothing_old = f"nothing else on it is finished, older than {min_days:g} days and not tagged {KEEP}"
     if p.ssd_over > 0:
         lines.append(f"{ssd.name} still over by {gib(p.ssd_over)} GiB")
         moving = {t.hash for t in p.moves}
@@ -368,11 +374,11 @@ def delete(cfg, torrents, hdd, min_age):
         f = fresh.get(t.hash)
         if f is None:
             log.info("gone: %s", t.name)
-        elif inside(f.save_path, hdd.dir) and f.complete and now - f.added_on >= min_age:
+        elif inside(f.save_path, hdd.dir) and f.complete and not f.keep and now - f.added_on >= min_age:
             ok.append(f)
         else:
             failures.append(fail(f"refused to delete {f.name}: {f.state} in {f.save_path}, "
-                                 f"added {day(f.added_on)}"))
+                                 f"added {day(f.added_on)}" + f", tagged {KEEP}" * f.keep))
     if ok:
         api_post(cfg, "torrents/delete", hashes=join(ok), deleteFiles="true")
         for t in ok:
@@ -479,7 +485,7 @@ def log_plan(p, ssd, hdd):
         log.info("plan: move %s (%s GiB, idle since %s) %s -> %s",
                  t.name, gib(t.size), day(t.last_activity), ssd.name, hdd.name)
     for t in p.skipped:
-        log.warning("plan: keep %s (%s GiB, added %s) on %s: old enough to delete, but %s",
+        log.warning("plan: skip %s (%s GiB, added %s) on %s: old enough to delete, but %s",
                     t.name, gib(t.size), day(t.added_on), hdd.name, t.state)
     for pool, over in ((ssd, p.ssd_over), (hdd, p.hdd_over)):
         if over > 0:

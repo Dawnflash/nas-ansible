@@ -9,11 +9,11 @@ NOW = 1_800_000_000
 MIN_AGE = 30 * DAY
 
 
-def t(name, size, done=None, idle=100 * DAY, age=365 * DAY, complete=True):
+def t(name, size, done=None, idle=100 * DAY, age=365 * DAY, complete=True, keep=False):
     """A torrent of `size` GiB, `done` GiB downloaded, last active `idle` s ago, added `age` s ago."""
     done = size if done is None else done
     return Torrent(name, name, int(size * GiB), int(done * GiB), NOW - age, NOW - idle, "/x",
-                   "stalledUP" if complete else "downloading", complete)
+                   "stalledUP" if complete else "downloading", complete, keep)
 
 
 def ssd(free, *torrents):
@@ -32,6 +32,8 @@ def room(pool):
     return (limit(pool) - demand(pool)) / GiB
 
 
+NOTHING_DELETABLE = ("HDD still over by 50.0 GiB, "
+                     "nothing else on it is finished, older than 30 days and not tagged keep.")
 SSD_FINE = ssd(789, t("W", 650, idle=DAY), t("N", 50, done=0, idle=0, complete=False))
 HDD_ROOMY = hdd(9000, t("H", 4000))  # limit 6144, room 2144
 
@@ -116,8 +118,7 @@ class Plan(unittest.TestCase):
         p = plan(SSD_FINE, h, NOW, MIN_AGE)
         self.assertEqual(p.hdd_over, 50 * GiB)
         lines = self.check(p, report=True)
-        self.assertEqual(lines, ["HDD still over by 50.0 GiB, "
-                                 "nothing else on it is finished and older than 30 days."])
+        self.assertEqual(lines, [NOTHING_DELETABLE])
 
     def test_11_active_beats_old(self):
         s = ssd(789, t("A", 25, idle=HOUR, age=300 * DAY), t("B", 30, idle=40 * DAY, age=20 * DAY),
@@ -130,6 +131,21 @@ class Plan(unittest.TestCase):
                 t("W", 6109, idle=DAY))
         self.assertEqual(room(h), -20)
         self.check(plan(SSD_FINE, h, NOW, MIN_AGE), deletes="Y")
+
+    def test_15_keep_moves_but_is_never_deleted(self):
+        s = ssd_quota_over()
+        s.torrents[0].keep = True  # A, the coldest on the SSD
+        h = hdd(9000, t("X", 20, idle=300 * DAY, keep=True), t("Y", 30, idle=250 * DAY),
+                t("Z", 15, idle=200 * DAY), t("W", 6065, idle=DAY))
+        self.assertEqual(room(h), 14)
+        self.check(plan(s, h, NOW, MIN_AGE), moves="AB", deletes="YZ")
+
+    def test_16_hdd_over_everything_kept(self):
+        h = hdd(9000, t("X", 100, idle=200 * DAY, keep=True), t("Y", 6094, idle=DAY, keep=True))
+        self.assertEqual(room(h), -50)
+        p = plan(SSD_FINE, h, NOW, MIN_AGE)
+        self.assertEqual(p.hdd_over, 50 * GiB)
+        self.assertEqual(self.check(p, report=True), [NOTHING_DELETABLE])
 
 
 class Unarchive(unittest.TestCase):
