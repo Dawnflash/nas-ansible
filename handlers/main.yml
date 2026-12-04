@@ -47,6 +47,11 @@
   command: /root/bin/docker_upgrade.sh
   when: manage_containers
 
+# After "Upgrade docker stacks", which creates the container on the first deploy
+- name: Restart cross-seed
+  command: docker restart cross-seed
+  when: manage_containers
+
 - name: Run configarr
   command: docker compose run --rm configarr
   args:

@@ -1,0 +1,24 @@
+# cross-seed: finds torrents we already have that are also on TorrentLeech and Aither, through
+# Prowlarr. It runs as a container on the media network (templates/docker/docker-compose/main.yml),
+# which qBittorrent trusts without credentials. Trial mode: it only saves the .torrent files it
+# finds, see templates/cross-seed/config.js.
+- block:
+    - name: Create cross-seed directory
+      file:
+        path: "{{ cross_seed_dir }}"
+        state: directory
+        owner: "{{ unprivileged_user.name }}"
+        group: "{{ unprivileged_user.group }}"
+
+    - name: Configure cross-seed
+      template:
+        src: cross-seed/config.js
+        dest: "{{ cross_seed_dir }}/config.js"
+        owner: "{{ unprivileged_user.name }}"
+        group: "{{ unprivileged_user.group }}"
+        mode: 0600 # holds the Prowlarr API key
+      notify:
+        - Restart cross-seed
+
+  vars:
+    cross_seed_dir: "{{ ssd_storage.root }}/cross-seed"

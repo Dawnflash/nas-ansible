@@ -152,6 +152,22 @@ services:
       - 127.0.0.1:9696:9696
     networks:
       media:
+  cross-seed:
+    image: ghcr.io/cross-seed/cross-seed:6
+    container_name: cross-seed
+    # Must match qBittorrent's user; cross-seed doesn't support PUID/PGID
+    user: "{{ unprivileged_user_reg.uid }}:{{ unprivileged_user_reg.group }}"
+    restart: unless-stopped
+    command: daemon
+    environment:
+      - TZ={{ timezone }}
+    volumes:
+      - "{{ ssd_storage.root }}/cross-seed:/config"
+    ports:
+      - 127.0.0.1:2468:2468
+    networks:
+      # qBittorrent skips auth for this subnet, and prowlarr resolves by name
+      media:
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
     container_name: flaresolverr
