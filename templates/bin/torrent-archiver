@@ -1,0 +1,4 @@
+#!/bin/sh
+
+# torrent-archiver: run the archiver inside the qbittorrent container, where its paths are valid
+exec docker exec -u abc qbittorrent python3 /config/archiver/archiver.py "$@"

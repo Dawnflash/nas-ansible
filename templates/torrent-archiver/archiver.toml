@@ -1,0 +1,26 @@
+# torrent-archiver config, rendered by nas-ansible (tasks/torrent-archiver.yml).
+# Pool dirs are container paths, as qBittorrent sees them. See torrent-archiver/SPEC.md.
+# All sizes are GiB.
+
+min_days = 30           # never delete torrents younger than this
+
+[qbittorrent]
+# Where the WebUI listens; the same address nginx proxies to
+url = "http://{{ nginx.proxy.qbittorrent.host }}:{{ nginx.proxy.qbittorrent.port }}"
+api_key = "{{ qbittorrent.api_key }}"
+
+[telegram]
+token = "{{ telegram.token }}"
+chat_id = "{{ telegram.chat }}"
+
+[[pools]]               # 1st pool: landing pool, qBittorrent's default save path
+name = "SSD"
+dir = "/downloads"      # host: {{ ssd_storage.root }}/downloads
+buffer_gb = 100         # always keep this much free on the disk
+size_gb = 1000
+
+[[pools]]               # 2nd pool: archive, the last stop, where deletion happens
+name = "HDD"
+dir = "/hdd/download"   # host: /Master/Random/torrent/download
+buffer_gb = 1024
+size_gb = 6144

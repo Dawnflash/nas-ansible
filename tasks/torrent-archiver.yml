@@ -1,0 +1,30 @@
+# torrent-archiver: moves idle torrents SSD -> HDD and deletes the most idle from the HDD,
+# run by qBittorrent on every torrent add. It runs inside the qbittorrent container, so its
+# files go into qBittorrent's /config mount and show up there as /config/archiver.
+# See torrent-archiver/SPEC.md.
+- block:
+    - name: Create torrent-archiver directory
+      file:
+        path: "{{ archiver_dir }}"
+        state: directory
+        owner: "{{ unprivileged_user.name }}"
+        group: "{{ unprivileged_user.group }}"
+
+    - name: Install torrent-archiver
+      copy:
+        src: "{{ playbook_dir }}/torrent-archiver/archiver.py"
+        dest: "{{ archiver_dir }}/archiver.py"
+        owner: "{{ unprivileged_user.name }}"
+        group: "{{ unprivileged_user.group }}"
+        mode: 0755
+
+    - name: Configure torrent-archiver
+      template:
+        src: torrent-archiver/archiver.toml
+        dest: "{{ archiver_dir }}/archiver.toml"
+        owner: "{{ unprivileged_user.name }}"
+        group: "{{ unprivileged_user.group }}"
+        mode: 0600 # holds the qBittorrent API key and the Telegram token
+
+  vars:
+    archiver_dir: "{{ ssd_storage.root }}/qbittorrent/archiver"

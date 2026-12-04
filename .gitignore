@@ -2,5 +2,6 @@
 vault-password
 pyvenv.cfg
 CACHEDIR.TAG
-bin/
-lib/
+__pycache__
+/bin/
+/lib/
