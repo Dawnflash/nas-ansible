@@ -186,7 +186,7 @@ services:
   #     TZ: {{ timezone }}
   #     VIRTUAL_HOST: pihole.{{ hostname }}
   #     ServerIP: {{ network.ipv4 }}
-  #     ServerIPv6: {{ network.ipv6 }}
+  #     ServerIPv6: <prefix>{{ network.ipv6_suffix }}
   #     PIHOLE_DNS_: 1.1.1.1;8.8.8.8
   #     # WEBPASSWORD: 'set a secure password here or it will be random'
   #   # Volumes store your data between container upgrades

@@ -26,7 +26,9 @@ ntp_servers:
 
 network:
   ipv4: 192.168.0.115
-  ipv6: 2001:1ae9:31b:7600::abcd
+  # Interface ID of the uplink's SLAAC address; the /64 prefix is ISP-assigned and
+  # dynamic, ip_update.sh keeps DNS in sync
+  ipv6_suffix: "::abcd"
   nameservers:
     - 1.1.1.1
     - 2606:4700:4700::1111
